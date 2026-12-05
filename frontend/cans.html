@@ -16,7 +16,11 @@
     </header>
     <div id="flash-bar" class="flash hidden"></div>
     <section class="card">
-      <div class="card-head"><h2>釜内数据</h2><button type="button" id="btn-refresh">刷新</button></div>
+      <div class="card-head"><h2>齐套印章分轨（只读）</h2></div>
+      <div id="track-box" class="muted">加载中…</div>
+    </section>
+    <section class="card">
+      <div class="card-head"><h2>釜内数据（只看齐套印章）</h2><button type="button" id="btn-refresh">刷新</button></div>
       <div id="data-table"></div>
     </section>
     <section class="card">
@@ -42,6 +46,7 @@
         <button type="button" id="btn-cross">联读</button>
       </div>
       <pre id="cross-out" class="mono"></pre>
+      <div id="kit-stamp" class="muted" style="margin:8px 0"></div>
       <div id="readiness-box" class="muted" style="margin-top:10px"></div>
     </section>
     <section class="card">

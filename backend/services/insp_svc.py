@@ -1,10 +1,17 @@
 # -*- coding: utf-8 -*-
-"""罐头杀菌釜台 · 商检抽样（杀菌釜主链，非冷链扣留/窑火/纺织/茶叶同骨）。"""
+"""罐头杀菌釜台 · 商检抽样（杀菌釜主链，非冷链扣留/窑火/纺织/茶叶同骨）。
+
+CR-F11：商检席只挡草稿抽样。写口经 batch_gate 齐套闸门与占用锁；
+草稿偷抽不进现行 qc_inspection，影子收旁层 qc_inspection_shadow 并入审计账册。
+"""
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any
 
 from db import audit, connect, now_iso
+from services import batch_gate
 
 
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
@@ -17,6 +24,13 @@ def get_item(item_id: int) -> dict[str, Any] | None:
     with connect() as conn:
         r = conn.execute("SELECT * FROM qc_inspection WHERE id=?", (item_id,)).fetchone()
     return dict(r) if r else None
+
+
+def _shadow_fingerprint(data: dict[str, Any]) -> str:
+    """草稿指纹：偷抽请求内容的稳定哈希，旁层归档用。"""
+    payload = {k: data.get(k) for k in ("insp_no", "batch_no", "sample_n", "status", "note")}
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
 
 def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
@@ -33,26 +47,21 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
     if data.get("status") in (None, ""):
         raise ValueError("status不能为空")
     data["sample_n"] = float(data["sample_n"])
+    data["actor"] = actor or data.get("actor") or "system"
 
-    data["created_at"] = now_iso()
-    data["updated_at"] = now_iso()
-    if 'actor' in ['insp_no', 'batch_no', 'sample_n', 'status', 'note', 'actor', 'created_at', 'updated_at']:
-        data["actor"] = actor or data.get("actor") or "system"
-    cols = ['insp_no', 'batch_no', 'sample_n', 'status', 'note', 'actor', 'created_at', 'updated_at']
-    values = [data.get(c) for c in cols]
-    ph = ", ".join("?" for _ in cols)
-    with connect() as conn:
-        cur = conn.execute(
-            "INSERT INTO qc_inspection (" + ", ".join(cols) + ") VALUES (" + ph + ")",
-            values,
-        )
-        conn.commit()
-        item_id = int(cur.lastrowid)
-    audit("qc_inspection", item_id, "create", "商检抽样写入", actor)
-    item = get_item(item_id)
-    if not item:
-        raise ValueError("写入后读取失败")
-    return item
+    # 齐套闸门 + 占用锁：唯一现行写口在 batch_gate，单事务原子完成
+    try:
+        return batch_gate.insert_inspection_atomic(data, data["actor"])
+    except batch_gate.GateError as exc:
+        if exc.code == batch_gate.INSP_DRAFT_GATE:
+            # 双轨分流：草稿偷抽影子收旁层只读归档 + 审计账册，现行表零增
+            batch_gate.insert_shadow(
+                data,
+                reject_code=batch_gate.INSP_DRAFT_GATE,
+                fingerprint=_shadow_fingerprint(data),
+                actor=data["actor"],
+            )
+        raise
 
 
 def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
@@ -84,13 +93,32 @@ def search_keyword(kw: str) -> list[dict[str, Any]]:
     return [r for r in rows if kw in "|".join(str(v) for v in r.values())]
 
 
+def reject_strip(limit: int = 10) -> list[dict[str, Any]]:
+    """商检摘要条：草稿偷抽拦阻码置顶，取自旁层影子归档。"""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT batch_no, reject_code AS code, COUNT(*) AS count, "
+            "MAX(created_at) AS last_at "
+            "FROM qc_inspection_shadow GROUP BY batch_no, reject_code "
+            "ORDER BY last_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def summarize() -> dict[str, Any]:
     rows = list_items(500)
     by: dict[str, int] = {}
     for r in rows:
         st = str(r.get("status") or "未知")
         by[st] = by.get(st, 0) + 1
-    return {"title": "商检抽样", "total": len(rows), "by_status": by}
+    return {
+        "title": "商检抽样",
+        "total": len(rows),
+        "by_status": by,
+        # 拒因写在商检摘要条、拦阻码置顶
+        "reject_strip": reject_strip(),
+    }
 
 
 def page_bundle() -> dict[str, Any]:

@@ -5,9 +5,6 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-DATA = Path(os.environ.get("CANRETORT_DATA") or "/data")
-DB_PATH = DATA / "canretort.sqlite3"
-
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -59,6 +56,13 @@ CREATE TABLE IF NOT EXISTS audit_log(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   table_name TEXT, row_id INTEGER, action TEXT, detail TEXT, actor TEXT, created_at TEXT
 );
+CREATE TABLE IF NOT EXISTS qc_inspection_shadow(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  insp_no TEXT NOT NULL, batch_no TEXT NOT NULL, sample_n REAL NOT NULL,
+  status TEXT NOT NULL, reject_code TEXT NOT NULL, note TEXT,
+  actor TEXT, fingerprint TEXT NOT NULL, created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_qc_shadow_batch ON qc_inspection_shadow(batch_no);
 """
 
 
@@ -66,9 +70,19 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
+def db_path() -> Path:
+    """按当前环境动态解析库路径；不依赖导入期冻结的全局常量。
+
+    测试在运行期 monkeypatch CANRETORT_DATA 时，新连接必须落到新库，
+    否则同进程多套夹具会串到同一个 sqlite 文件互相污染。
+    """
+    return Path(os.environ.get("CANRETORT_DATA") or "/data") / "canretort.sqlite3"
+
+
 def connect() -> sqlite3.Connection:
-    DATA.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    path = db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     return conn
 

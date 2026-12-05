@@ -1,10 +1,47 @@
 # -*- coding: utf-8 -*-
-"""罐头杀菌釜台 · 装罐批（杀菌釜主链，非冷链扣留/窑火/纺织/茶叶同骨）。"""
+"""罐头杀菌釜台 · 装罐批（杀菌釜主链，非冷链扣留/窑火/纺织/茶叶同骨）。
+
+CR-F11：装罐验收灯只认 can_batch 自身齐套印章，商检簿/影子不得反刷；
+状态流转加守卫，齐套后不得逆序回退草稿。
+"""
 from __future__ import annotations
 
 from typing import Any
 
 from db import audit, connect, now_iso
+
+# 装罐状态正向流转：草稿→齐套→已出库，禁止逆序
+_FORWARD = {
+    "草稿": {"齐套"},
+    "齐套": {"已出库"},
+    "已出库": set(),
+}
+
+
+def kit_light(batch_no: str) -> dict[str, Any]:
+    """装罐齐套验收灯：只看装罐主表状态，不读任何商检表。"""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT status FROM can_batch WHERE batch_no=? ORDER BY id DESC LIMIT 1",
+            (batch_no,),
+        ).fetchone()
+    if not row:
+        return {
+            "batch_no": batch_no,
+            "is_kit": False,
+            "status": None,
+            "code": "CAN_KIT_RED",
+            "detail": "装罐主表无此批，齐套红灯",
+        }
+    status = str(row["status"])
+    is_kit = status == "齐套"
+    return {
+        "batch_no": batch_no,
+        "is_kit": is_kit,
+        "status": status,
+        "code": "CAN_KIT_OK" if is_kit else "CAN_KIT_RED",
+        "detail": "齐套印章在册" if is_kit else "装罐未齐套，红灯未灭",
+    }
 
 
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
@@ -63,6 +100,13 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     old = get_item(item_id)
     if not old:
         raise ValueError("记录不存在")
+    old_status = str(old.get("status"))
+    # 验收灯守卫：只许正向流转，齐套不得被逆序刷回草稿（商检路径也不许）
+    if status != old_status and status not in _FORWARD.get(old_status, set()):
+        raise ValueError(
+            f"[CAN_STATUS_GUARD] 装罐批 {old.get('batch_no')} 状态 {old_status}→{status} "
+            "属逆序流转，齐套印章不得回刷"
+        )
     with connect() as conn:
         conn.execute(
             "UPDATE can_batch SET status=?, updated_at=? WHERE id=?",

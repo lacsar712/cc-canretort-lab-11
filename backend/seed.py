@@ -4,6 +4,40 @@ from __future__ import annotations
 from db import connect, ensure_db, now_iso
 
 
+# CR-F11 夹具：易武05 停在草稿（装罐齐套红灯未灭），齐套09 为可抽样对照批
+F11_BATCHES = [
+    ("CAN-易武-05", "易武古树罐头", 300, "草稿"),
+    ("CAN-齐套-09", "易武古树罐头", 500, "齐套"),
+]
+
+
+def seed_data_f11() -> None:
+    """CR-F11 专用夹具：幂等补齐 F11 两批（草稿易武05 / 齐套齐套09）。
+
+    不 DELETE 任何共享表行——同进程其它测试（test_seed/test_main_chain）可能
+    与本夹具落在同一 sqlite 库，清空会污染基线账。只追加缺失的 F11 批，
+    并清掉本夹具自己的影子表，保证影子计数用例干净。
+    """
+    ensure_db()
+    with connect() as conn:
+        existing = {
+            r["batch_no"]
+            for r in conn.execute("SELECT batch_no FROM can_batch").fetchall()
+        }
+        ts = now_iso()
+        for no, sku, qty, st in F11_BATCHES:
+            if no in existing:
+                continue
+            conn.execute(
+                "INSERT INTO can_batch(batch_no, sku, qty, status, note, actor, created_at, updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (no, sku, qty, st, "seed-f11", "seed", ts, ts),
+            )
+        # 影子表是 F11 新增的旁层表，清的是本夹具自己的留痕，不涉基线主表
+        conn.execute("DELETE FROM qc_inspection_shadow")
+        conn.commit()
+
+
 def seed_data() -> None:
     ensure_db()
     with connect() as conn:
